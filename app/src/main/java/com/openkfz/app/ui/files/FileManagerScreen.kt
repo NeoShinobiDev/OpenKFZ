@@ -1,6 +1,10 @@
 package com.openkfz.app.ui.files
 
 import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,12 +32,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.openkfz.app.files.documentsDir
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -53,21 +61,86 @@ private fun formatSize(bytes: Long): String {
 
 }
 
+private fun listDocumentFiles(root: File): List<File> {
+    if (!root.exists()) return emptyList()
+    val out = mutableListOf<File>()
+    root.walkTopDown().forEach { f ->
+        if (f.isFile) out.add(f)
+    }
+    return out.sortedByDescending { it.lastModified() }
+}
+
+
+private fun saveJpegAsPdf(src: File, out: java.io.OutputStream) {
+    val boundsOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeFile(src.absolutePath, boundsOpts)
+    var sample = 1
+    while (boundsOpts.outWidth / sample > 2000 || boundsOpts.outHeight / sample > 2000) {
+        sample *= 2
+    }
+    val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    val bitmap = android.graphics.BitmapFactory.decodeFile(src.absolutePath, decodeOpts)
+        ?: throw IllegalStateException("Bild nicht lesbar")
+
+    val doc = android.graphics.pdf.PdfDocument()
+    try {
+        val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, 1).create()
+        val page = doc.startPage(pageInfo)
+        val canvas = page.canvas
+        val pageW = pageInfo.pageWidth.toFloat()
+        val pageH = pageInfo.pageHeight.toFloat()
+        val scale = kotlin.math.min(pageW / bitmap.width.toFloat(), pageH / bitmap.height.toFloat())
+        val dw = bitmap.width * scale
+        val dh = bitmap.height * scale
+        val left = (pageW - dw) / 2f
+        val top = (pageH - dh) / 2f
+        val dest = android.graphics.RectF(left, top, left + dw, top + dh)
+        canvas.drawBitmap(bitmap, null, dest, null)
+        doc.finishPage(page)
+        doc.writeTo(out)
+    } finally {
+        doc.close()
+        bitmap.recycle()
+    }
+}
+
 @Composable
 fun FileManagerScreen(){
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var files by remember {
-        mutableStateOf(documentsDir(context).listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList())
+        mutableStateOf(listDocumentFiles(documentsDir(context)))
     }
 
     var previewFile by remember { mutableStateOf<File?>(null) }
     var fileToDelete by remember { mutableStateOf<File?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingPdfFile by remember { mutableStateOf<File?>(null) }
 
     fun refresh() {
-        files = documentsDir(context).listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
+        files = listDocumentFiles(documentsDir(context))
+    }
+
+    val createPdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri: Uri? ->
+        val src = pendingPdfFile
+        pendingPdfFile = null
+        if (uri == null || src == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        saveJpegAsPdf(src, out)
+                    } ?: throw IllegalStateException("Keine Ausgabe")
+                }
+                statusMessage = "PDF gespeichert."
+            } catch (e: Exception) {
+                statusMessage = "PDF fehlgeschlagen: ${e.message ?: "unbekannt"}"
+            }
+        }
     }
 
     Column {
@@ -136,14 +209,23 @@ fun FileManagerScreen(){
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
 
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
 
-                            Text(text = file.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(text = file.relativeTo(documentsDir(context)).path, style = MaterialTheme.typography.bodyLarge)
 
                             Text(
                                 text = formatSize(file.length()),
                                 style = MaterialTheme.typography.bodySmall
                             )
+
+                            if (file.extension.lowercase() in IMAGE_EXTENSIONS) {
+                                TextButton(onClick = {
+                                    pendingPdfFile = file
+                                    createPdfLauncher.launch(file.nameWithoutExtension + ".pdf")
+                                }) {
+                                    Text("Als PDF speichern")
+                                }
+                            }
 
                         }
 

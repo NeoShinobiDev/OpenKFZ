@@ -8,9 +8,12 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.camera.core.CameraSelector
@@ -23,7 +26,13 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
 import com.openkfz.app.files.documentsDir
+import com.openkfz.data.Fahrzeug
+import com.openkfz.data.OpenKfzDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,6 +45,14 @@ class CameraActivity : ComponentActivity() {
     private lateinit var reviewImage: ImageView
     private lateinit var captureButton: Button
     private lateinit var settingsButton: Button
+    private lateinit var formOverlay: FrameLayout
+    private lateinit var formKennzeichen: EditText
+    private lateinit var formHalter: EditText
+    private lateinit var formFin: EditText
+    private lateinit var formHersteller: EditText
+    private lateinit var formModell: EditText
+    private lateinit var formBaujahr: EditText
+
     private var imageCapture: ImageCapture? = null
     private var pendingCaptureFile: File? = null
     private var flashMode = ImageCapture.FLASH_MODE_OFF
@@ -87,6 +104,8 @@ class CameraActivity : ComponentActivity() {
 
         buildReviewOverlay(dp)
         frame.addView(reviewOverlay)
+        buildFormOverlay(dp)
+        frame.addView(formOverlay)
 
         setContentView(frame)
 
@@ -285,39 +304,204 @@ class CameraActivity : ComponentActivity() {
 
     }
 
-    private fun discardCapture() {
+    private fun showForm() {
+        reviewOverlay.visibility = android.view.View.GONE
+        formOverlay.visibility = android.view.View.VISIBLE
+        captureButton.visibility = android.view.View.GONE
+        settingsButton.visibility = android.view.View.GONE
+    }
 
+    private fun hideForm() {
+        formOverlay.visibility = android.view.View.GONE
+        captureButton.visibility = android.view.View.VISIBLE
+        settingsButton.visibility = android.view.View.VISIBLE
+    }
+
+    private fun sanitizeKennzeichen(raw: String): String {
+        return raw.trim().uppercase(Locale.GERMANY).replace(Regex("[^A-Z0-9-]"), "")
+    }
+
+    private fun discardCapture() {
         pendingCaptureFile?.delete()
         pendingCaptureFile = null
-
+        try {
+            formKennzeichen.text.clear()
+            formHalter.text.clear()
+            formFin.text.clear()
+            formHersteller.text.clear()
+            formModell.text.clear()
+            formBaujahr.text.clear()
+        } catch (_: Exception) {}
+        hideForm()
         hideReview()
-
     }
 
     private fun confirmCapture() {
-
         val temp = pendingCaptureFile ?: return
+        showForm()
+    }
+
+    private fun buildFormOverlay(dp: (Int) -> Int) {
+        formOverlay = FrameLayout(this)
+        formOverlay.setBackgroundColor(Color.parseColor("#F5F5F5"))
+        formOverlay.visibility = android.view.View.GONE
+
+        val scroll = ScrollView(this)
+        val content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+        content.setPadding(dp(16), dp(24), dp(16), dp(24))
+
+        fun addLabel(text: String) {
+            val tv = TextView(this)
+            tv.text = text
+            tv.setTextColor(Color.parseColor("#333333"))
+            tv.textSize = 14f
+            content.addView(tv)
+        }
+
+        fun addField(edit: EditText) {
+            val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            params.setMargins(0, dp(4), 0, dp(12))
+            content.addView(edit, params)
+        }
+
+        val title = TextView(this)
+        title.text = "Fahrzeug erfassen"
+        title.textSize = 20f
+        title.setTextColor(Color.BLACK)
+        title.setPadding(0, 0, 0, dp(12))
+        content.addView(title)
+
+        addLabel("Kennzeichen *")
+        formKennzeichen = EditText(this)
+        formKennzeichen.hint = "z.B. LB-AB 123"
+        addField(formKennzeichen)
+
+        addLabel("Halter *")
+        formHalter = EditText(this)
+        formHalter.hint = "Name des Halters"
+        addField(formHalter)
+
+        addLabel("FIN (optional)")
+        formFin = EditText(this)
+        addField(formFin)
+
+        addLabel("Hersteller (optional)")
+        formHersteller = EditText(this)
+        addField(formHersteller)
+
+        addLabel("Modell (optional)")
+        formModell = EditText(this)
+        addField(formModell)
+
+        addLabel("Baujahr (optional)")
+        formBaujahr = EditText(this)
+        formBaujahr.hint = "z.B. 2020"
+        addField(formBaujahr)
+
+        val btnRow = LinearLayout(this)
+        btnRow.orientation = LinearLayout.HORIZONTAL
+        btnRow.gravity = Gravity.END
+
+        val cancelBtn = Button(this)
+        cancelBtn.text = "Abbrechen"
+        cancelBtn.setOnClickListener {
+            pendingCaptureFile?.delete()
+            pendingCaptureFile = null
+            try {
+                formKennzeichen.text.clear()
+                formHalter.text.clear()
+                formFin.text.clear()
+                formHersteller.text.clear()
+                formModell.text.clear()
+                formBaujahr.text.clear()
+            } catch (_: Exception) {}
+            hideForm()
+        }
+        btnRow.addView(cancelBtn)
+
+        val saveBtn = Button(this)
+        saveBtn.text = "Speichern"
+        saveBtn.setOnClickListener { saveFromForm() }
+        val saveParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        saveParams.setMargins(dp(12), 0, 0, 0)
+        btnRow.addView(saveBtn, saveParams)
+
+        val rowParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        rowParams.setMargins(0, dp(8), 0, 0)
+        content.addView(btnRow, rowParams)
+
+        scroll.addView(content, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        formOverlay.addView(scroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun saveFromForm() {
+        val temp = pendingCaptureFile
+        if (temp == null || !temp.exists()) {
+            Toast.makeText(this, "Kein Foto vorhanden.", Toast.LENGTH_LONG).show()
+            hideForm()
+            hideReview()
+            return
+        }
+
+        val kennzeichenRaw = formKennzeichen.text.toString()
+        val halterRaw = formHalter.text.toString()
+        val finRaw = formFin.text.toString().trim()
+        val herstellerRaw = formHersteller.text.toString().trim()
+        val modellRaw = formModell.text.toString().trim()
+        val baujahrRaw = formBaujahr.text.toString().trim()
+
+        val kennzeichen = sanitizeKennzeichen(kennzeichenRaw)
+        if (kennzeichen.isBlank()) {
+            Toast.makeText(this, "Kennzeichen ist Pflicht.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (halterRaw.trim().isBlank()) {
+            Toast.makeText(this, "Halter ist Pflicht.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val baujahr = if (baujahrRaw.isBlank()) 0 else baujahrRaw.toIntOrNull() ?: 0
+
+        val safeKz = if (kennzeichen.isBlank()) "OHNE" else kennzeichen
+        val targetDir = File(documentsDir(this), safeKz)
+        if (!targetDir.exists()) targetDir.mkdirs()
 
         val dateFormat = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.GERMANY)
-        val finalFile = File(documentsDir(this), "scan_${dateFormat.format(Date())}.jpg")
+        val destFile = File(targetDir, "scan_${dateFormat.format(Date())}.jpg")
 
-        val saved = try {
-            temp.copyTo(finalFile, overwrite = true)
-            temp.delete()
-            true
-        } catch (e: Exception) {
-            false
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    temp.copyTo(destFile, overwrite = true)
+                    temp.delete()
+                    val fahrzeug = Fahrzeug(
+                        halter = halterRaw.trim(),
+                        kennzeichen = safeKz,
+                        fin = finRaw,
+                        hersteller = herstellerRaw,
+                        modell = modellRaw,
+                        baujahr = baujahr,
+                        dokumentpfad = destFile.absolutePath
+                    )
+                    OpenKfzDatabase.getInstance(this@CameraActivity).fahrzeugDao().insert(fahrzeug)
+                }
+                Toast.makeText(this@CameraActivity, "Gespeichert: ${destFile.name}", Toast.LENGTH_LONG).show()
+                pendingCaptureFile = null
+                try {
+                    formKennzeichen.text.clear()
+                    formHalter.text.clear()
+                    formFin.text.clear()
+                    formHersteller.text.clear()
+                    formModell.text.clear()
+                    formBaujahr.text.clear()
+                } catch (_: Exception) {}
+                hideForm()
+                hideReview()
+            } catch (e: Exception) {
+                Toast.makeText(this@CameraActivity, "Fehler beim Speichern: ${e.message ?: "unbekannt"}. Foto bleibt erhalten.", Toast.LENGTH_LONG).show()
+            }
         }
-
-        if (saved) {
-            Toast.makeText(this, "Gespeichert: ${finalFile.name}", Toast.LENGTH_LONG).show()
-        } else {
-            Toast.makeText(this, "Speichern fehlgeschlagen", Toast.LENGTH_LONG).show()
-        }
-
-        pendingCaptureFile = null
-        hideReview()
-
     }
 
 }
