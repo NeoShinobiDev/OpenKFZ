@@ -1,10 +1,12 @@
 package com.openkfz.app.ui.dashboard
 
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.openkfz.app.qr.PairedDeviceStore
 import com.openkfz.data.OpenKfzDatabase
+import com.openkfz.ui.CameraActivity
 
 @Composable
 fun DashboardScreen(){
@@ -69,6 +72,17 @@ fun DashboardScreen(){
 
             DashboardStat("Geräte", deviceCount.toString())
             DashboardStat("Datenbank", dbStatus)
+
+            Button(
+                onClick = {
+                    context.startActivity(Intent(context, CameraActivity::class.java))
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp)
+            ) {
+                Text("Dokument scannen")
+            }
 
         }
 
